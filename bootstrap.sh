@@ -223,9 +223,18 @@ fi
 # ---------------------------------------------------------------------------
 # Homebrew
 # ---------------------------------------------------------------------------
-if ! command_exists brew; then
+if ! command_exists brew && [[ ! -x /opt/homebrew/bin/brew && ! -x /usr/local/bin/brew ]]; then
   info "Installing Homebrew"
-  NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  installer="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || {
+    echo "Homebrew installer download failed." >&2
+    exit 1
+  }
+  # Let Homebrew request sudo on a TTY. Explicit NONINTERACTIVE is still respected.
+  if [[ -z "$installer" ]] || ! /bin/bash -c "$installer"; then
+    echo "Homebrew installation failed. Run as an admin user in Terminal without sudo." >&2
+    exit 1
+  fi
+  unset installer
 fi
 
 if [[ -x /opt/homebrew/bin/brew ]]; then
@@ -279,8 +288,6 @@ case "$PROFILE" in
     install_brewfile studio
     ;;
 esac
-
-command_exists pipx && pipx ensurepath >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------------
 # Git identity
@@ -361,15 +368,17 @@ if [[ -f "$HOME/.ssh/id_ed25519" ]]; then
       KEY_TITLE="$MACHINE_HOSTNAME-$(date +%Y-%m-%d)"
       PUBLIC_KEY="$(cat "$HOME/.ssh/id_ed25519.pub")"
       EXISTING_KEYS="$(gh ssh-key list 2>/dev/null || true)"
-      if printf '%s\n' "$EXISTING_KEYS" | grep -Fq "$PUBLIC_KEY"; then
+      if grep -Fq -- "$PUBLIC_KEY" <<< "$EXISTING_KEYS"; then
         ok "SSH key already registered on GitHub"
       else
         gh ssh-key add "$HOME/.ssh/id_ed25519.pub" --title "$KEY_TITLE" || warn "SSH key upload failed"
       fi
       SSH_TEST_OUTPUT="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1 || true)"
-      printf '%s' "$SSH_TEST_OUTPUT" | grep -qi "successfully authenticated" \
-        && ok "GitHub SSH authentication works" \
-        || warn "GitHub SSH authentication test did not confirm success"
+      if grep -qi "successfully authenticated" <<< "$SSH_TEST_OUTPUT"; then
+        ok "GitHub SSH authentication works"
+      else
+        warn "GitHub SSH authentication test did not confirm success"
+      fi
     fi
   fi
 fi
@@ -378,12 +387,6 @@ fi
 # Oh My Zsh / agnoster
 # ---------------------------------------------------------------------------
 bold "Shell"
-
-if [[ ! -d "$HOME/.oh-my-zsh" ]]; then
-  info "Installing Oh My Zsh"
-  RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" \
-    || warn "Oh My Zsh install failed"
-fi
 
 ZSHRC="$HOME/.zshrc"
 ZSHRC_TEMPLATE="$TMP_DIR/zshrc"
@@ -402,6 +405,15 @@ else
     ok "Installed managed agnoster ~/.zshrc"
   fi
 fi
+
+if [[ ! -d "$HOME/.oh-my-zsh" ]]; then
+  info "Installing Oh My Zsh"
+  RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" \
+    || warn "Oh My Zsh install failed"
+fi
+
+# pipx may create .zshrc, so install or preserve the shell config first.
+command_exists pipx && pipx ensurepath >/dev/null 2>&1 || true
 
 ALIASES_DIR="$HOME/.config/ihaveanewmac"
 mkdir -p "$ALIASES_DIR"
@@ -532,9 +544,11 @@ if [[ "$PROFILE" != "minimal" ]] && [[ -d "/Applications/Docker.app" ]]; then
     done
 
     if docker info >/dev/null 2>&1; then
-      docker run --rm hello-world >/dev/null 2>&1 \
-        && ok "Docker engine works" \
-        || warn "Docker started, but hello-world failed"
+      if docker run --rm hello-world >/dev/null 2>&1; then
+        ok "Docker engine works"
+      else
+        warn "Docker started, but hello-world failed"
+      fi
     else
       warn "Docker Desktop did not become ready during the sanity check"
     fi
